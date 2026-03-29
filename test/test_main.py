@@ -94,3 +94,68 @@ def test_carregar_fontes_itera_sobre_montar_fontes() -> None:
         table="tabela_2",
         description="Tabela 2",
     )
+
+
+def test_carregar_dados_glue_catalog_passa_group_files_e_group_size() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.resolver_predicate_tabela = mock.Mock(return_value="data_base = '202501'")
+    job.glue_context = mock.Mock()
+    dataframe = mock.Mock()
+    job.glue_context.create_data_frame.from_catalog.return_value = dataframe
+
+    resultado = job.carregar_dados_glue(
+        tipo_origem="catalog",
+        table="tabela_contrato",
+        description="Tabela de Contrato",
+        database="data_base_dev",
+        partition="data_base = '202412'",
+    )
+
+    assert resultado is dataframe
+    job.glue_context.create_data_frame.from_catalog.assert_called_once_with(
+        database="data_base_dev",
+        table_name="tabela_contrato",
+        useCatalogSchema=True,
+        additional_options={
+            "groupFiles": "inPartition",
+            "groupSize": "134217728",
+        },
+        push_down_predicate="data_base = '202501'",
+    )
+
+
+def test_carregar_dados_glue_csv_usa_dynamic_frame_com_grouping() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.resolver_predicate_tabela = mock.Mock(return_value="data_base = '202501'")
+    job.glue_context = mock.Mock()
+    dynamic_frame = mock.Mock()
+    dataframe = mock.Mock()
+    dynamic_frame.toDF.return_value = dataframe
+    job.glue_context.create_dynamic_frame.from_options.return_value = dynamic_frame
+
+    resultado = job.carregar_dados_glue(
+        tipo_origem="csv_s3",
+        table="tabela_contrato",
+        description="Tabela CSV",
+        caminho_s3="s3://bucket/csv/tabela_contrato.csv",
+    )
+
+    assert resultado is dataframe.filter.return_value
+    job.glue_context.create_dynamic_frame.from_options.assert_called_once_with(
+        connection_type="s3",
+        connection_options={
+            "paths": ["s3://bucket/csv/tabela_contrato.csv"],
+            "groupFiles": "inPartition",
+            "groupSize": "134217728",
+        },
+        format="csv",
+        format_options={
+            "withHeader": True,
+            "separator": ",",
+            "quoteChar": '"',
+            "escaper": "\\",
+            "inferSchema": True,
+            "encoding": "UTF-8",
+        },
+    )
+    dataframe.filter.assert_called_once_with("data_base = '202501'")

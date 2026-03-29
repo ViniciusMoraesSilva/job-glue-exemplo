@@ -13,8 +13,11 @@ from pyspark.sql import DataFrame
 from pyspark.sql.functions import monotonically_increasing_id
 from pyspark.sql.session import SparkSession
 
-from utils import (executar_consultas_sql, gravar_catalogo_glue,
-                   obter_predicate_override_ddb)
+from utils import (
+    executar_consultas_sql,
+    gravar_catalogo_glue,
+    obter_predicate_override_ddb,
+)
 
 MSG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -28,6 +31,8 @@ logger.setLevel(logging.INFO)
 
 DYNAMODB_REGION = "us-east-2"
 GLUE_REGION = "us-east-2"
+GROUP_FILES = "inPartition"
+GROUP_SIZE_BYTES = str(128 * 1024 * 1024)
 
 
 class JobGlue:
@@ -273,6 +278,10 @@ class JobGlue:
                 "database": f"{database}",
                 "table_name": f"{table}",
                 "useCatalogSchema": use_catalog,
+                "additional_options": {
+                    "groupFiles": GROUP_FILES,
+                    "groupSize": GROUP_SIZE_BYTES,
+                },
             }
 
             if predicate:
@@ -294,15 +303,24 @@ class JobGlue:
                 infer_schema,
             )
 
-            df = (
-                self.spark.read.option("header", header)
-                .option("delimiter", delimiter)
-                .option("inferSchema", infer_schema)
-                .option("encoding", encoding)
-                .option("quote", quote)
-                .option("escape", escape)
-                .csv(caminho_s3)
+            dynamic_frame_csv = self.glue_context.create_dynamic_frame.from_options(
+                connection_type="s3",
+                connection_options={
+                    "paths": [caminho_s3],
+                    "groupFiles": GROUP_FILES,
+                    "groupSize": GROUP_SIZE_BYTES,
+                },
+                format="csv",
+                format_options={
+                    "withHeader": header,
+                    "separator": delimiter,
+                    "quoteChar": quote,
+                    "escaper": escape,
+                    "inferSchema": infer_schema,
+                    "encoding": encoding,
+                },
             )
+            df = dynamic_frame_csv.toDF()
 
             if predicate:
                 logger.info(

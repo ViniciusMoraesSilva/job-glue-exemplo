@@ -1,5 +1,6 @@
 """Utilitário para leitura de predicate override no DynamoDB."""
 
+
 def obter_predicate_override_ddb(
     dynamodb_resource, job_name: str, table_name: str, data_ref: str
 ) -> str | None:

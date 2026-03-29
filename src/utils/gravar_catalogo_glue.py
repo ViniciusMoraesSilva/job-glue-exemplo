@@ -11,6 +11,8 @@ from pyspark.sql import DataFrame
 CONFIG_PATH = (
     Path(__file__).resolve().parent.parent / "config" / "gravar_catalogo_glue.json"
 )
+GROUP_FILES_MODE = "inPartition"
+GROUP_SIZE_BYTES = str(128 * 1024 * 1024)
 
 
 def _carregar_configuracao_glue() -> dict:
@@ -192,8 +194,15 @@ def gravar_catalogo_glue(
         enableUpdateCatalog=True,
         updateBehavior="UPDATE_IN_DATABASE",
         partitionKeys=partition_keys,
+        groupFiles=GROUP_FILES_MODE,
+        groupSize=GROUP_SIZE_BYTES,
     )
-    sink.setFormat("glueparquet")
+    sink.setFormat(
+        "parquet",
+        useGlueParquetWriter=True,
+        compression="snappy",
+        blockSize=int(GROUP_SIZE_BYTES),
+    )
     sink.setCatalogInfo(
         catalogDatabase=catalog_database,
         catalogTableName=catalog_table_name,

@@ -16,6 +16,7 @@ from utils.executar_consultas_sql import (  # noqa: E402
     executar_consultas_sql,
 )
 from utils.gravar_catalogo_glue import (  # noqa: E402
+    GROUP_SIZE_BYTES,
     _montar_caminho_destino_s3,
     _obter_partition_keys_destino,
     gravar_catalogo_glue,
@@ -102,6 +103,10 @@ def test_montar_caminho_destino_s3_concatena_tabela() -> None:
     assert caminho == "s3://bucket-dev/import_credito/"
 
 
+def test_group_size_bytes_representa_128mb() -> None:
+    assert GROUP_SIZE_BYTES == "134217728"
+
+
 @mock.patch("utils.gravar_catalogo_glue.DynamicFrame")
 @mock.patch("utils.gravar_catalogo_glue._obter_configuracao_catalog_glue")
 def test_gravar_catalogo_glue_escreve_no_sink(
@@ -122,6 +127,7 @@ def test_gravar_catalogo_glue_escreve_no_sink(
     df_entrada = mock.Mock()
     df_entrada.columns = ["data_base", "valor"]
     df_entrada.select.return_value = select_result
+    df_entrada.count.return_value = 10
 
     sink = mock.Mock()
     glue_context = mock.Mock()
@@ -137,8 +143,21 @@ def test_gravar_catalogo_glue_escreve_no_sink(
         "s3://bucket-dev/import_credito/data_base=202501/",
         {"retentionPeriod": 0},
     )
-    glue_context.getSink.assert_called_once()
-    sink.setFormat.assert_called_once_with("glueparquet")
+    glue_context.getSink.assert_called_once_with(
+        connection_type="s3",
+        path="s3://bucket-dev/import_credito/",
+        enableUpdateCatalog=True,
+        updateBehavior="UPDATE_IN_DATABASE",
+        partitionKeys=["data_base"],
+        groupFiles="inPartition",
+        groupSize=GROUP_SIZE_BYTES,
+    )
+    sink.setFormat.assert_called_once_with(
+        "parquet",
+        useGlueParquetWriter=True,
+        compression="snappy",
+        blockSize=int(GROUP_SIZE_BYTES),
+    )
     sink.setCatalogInfo.assert_called_once_with(
         catalogDatabase="data_base_dev",
         catalogTableName="import_credito",
