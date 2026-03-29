@@ -1,0 +1,41 @@
+{
+    // Use o IntelliSense para saber mais sobre os atributos possíveis.
+    // Focalizar para exibir as descrições dos atributos existentes.
+    // Para obter mais informações, acesse: https://go.microsoft.com/fwlink/?linkid=830387
+    {
+        "version": "0.2.0",
+        "configurations": [
+            {
+                "name": "Debug main.py",
+                "type": "debugpy",
+                "request": "launch",
+                "program": "/home/hadoop/workspace/src/main.py",
+                "console": "integratedTerminal",
+                "cwd": "/home/hadoop/workspace",
+                "env": {
+                    "PYTHONPATH": "/usr/share/aws/glue-pds:/usr/share/aws/glue-pds/PyGlue.zip:/usr/lib/spark/python:/usr/lib/spark/python/lib/py4j-0.10.9.7-src.zip:/home/hadoop/workspace/src"
+                },
+                "args": [
+                    "--JOB_NAME",
+                    "JOBGLUE-EXEMPLO",
+                    "--DATA_REF",
+                    "202501",
+                    "--TIPO_PROCESSAMENTO",
+                    "producao",
+                    "--GLUE_SQL_LOCATION",
+                    "/home/hadoop/workspace",
+                    "--SERVICO",
+                    "import",
+                    "--AMBIENTE",
+                    "dev",
+                    "--DBLOCAL",
+                    "false",
+                    "--USAR_PREDICATE_OVERRIDE_DDB",
+                    "true",
+                    "--TABLE_PREDICATES",
+                    "tabela_contrato::data_base = '202502'"
+                ]
+            }
+        ]
+    }
+}
