@@ -26,8 +26,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-DYNAMODB_REGION = "us-east-2"
-GLUE_REGION = "us-east-2"
+AWS_REGION = "us-east-2"
+GROUP_FILES = "inPartition"
+GROUP_SIZE_BYTES = str(128 * 1024 * 1024)
 
 
 class JobGlue:
@@ -127,7 +128,7 @@ class JobGlue:
         glue_context = GlueContext(sc)
         spark = glue_context.spark_session
         job = Job(glue_context)
-        glue_client = boto3.client("glue", region_name=GLUE_REGION)
+        glue_client = boto3.client("glue", region_name=AWS_REGION)
         return sc, glue_context, spark, job, glue_client
 
     def inicializar_rastreio_job(self) -> None:
@@ -154,7 +155,7 @@ class JobGlue:
             return None
 
         try:
-            dynamodb_resource = boto3.resource("dynamodb", region_name=DYNAMODB_REGION)
+            dynamodb_resource = boto3.resource("dynamodb", region_name=AWS_REGION)
             predicate = obter_predicate_override_ddb(
                 dynamodb_resource=dynamodb_resource,
                 job_name=self.args["JOB_NAME"],
@@ -273,6 +274,10 @@ class JobGlue:
                 "database": f"{database}",
                 "table_name": f"{table}",
                 "useCatalogSchema": use_catalog,
+                "additional_options": {
+                    "groupFiles": GROUP_FILES,
+                    "groupSize": GROUP_SIZE_BYTES,
+                },
             }
 
             if predicate:
@@ -294,15 +299,24 @@ class JobGlue:
                 infer_schema,
             )
 
-            df = (
-                self.spark.read.option("header", header)
-                .option("delimiter", delimiter)
-                .option("inferSchema", infer_schema)
-                .option("encoding", encoding)
-                .option("quote", quote)
-                .option("escape", escape)
-                .csv(caminho_s3)
+            dynamic_frame_csv = self.glue_context.create_dynamic_frame.from_options(
+                connection_type="s3",
+                connection_options={
+                    "paths": [caminho_s3],
+                    "groupFiles": GROUP_FILES,
+                    "groupSize": GROUP_SIZE_BYTES,
+                },
+                format="csv",
+                format_options={
+                    "withHeader": header,
+                    "separator": delimiter,
+                    "quoteChar": quote,
+                    "escaper": escape,
+                    "inferSchema": infer_schema,
+                    "encoding": encoding,
+                },
             )
+            df = dynamic_frame_csv.toDF()
 
             if predicate:
                 logger.info(

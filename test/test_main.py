@@ -103,13 +103,18 @@ def test_carregar_dados_glue_catalog_passa_group_files_e_group_size() -> None:
     dataframe = mock.Mock()
     job.glue_context.create_data_frame.from_catalog.return_value = dataframe
 
-    resultado = job.carregar_dados_glue(
-        tipo_origem="catalog",
-        table="tabela_contrato",
-        description="Tabela de Contrato",
-        database="data_base_dev",
-        partition="data_base = '202412'",
-    )
+    with mock.patch.object(
+        main,
+        "obter_configuracao_io_glue",
+        return_value={"group_files": "inPartition", "group_size_bytes": 134217728},
+    ):
+        resultado = job.carregar_dados_glue(
+            tipo_origem="catalog",
+            table="tabela_contrato",
+            description="Tabela de Contrato",
+            database="data_base_dev",
+            partition="data_base = '202412'",
+        )
 
     assert resultado is dataframe
     job.glue_context.create_data_frame.from_catalog.assert_called_once_with(
@@ -133,12 +138,17 @@ def test_carregar_dados_glue_csv_usa_dynamic_frame_com_grouping() -> None:
     dynamic_frame.toDF.return_value = dataframe
     job.glue_context.create_dynamic_frame.from_options.return_value = dynamic_frame
 
-    resultado = job.carregar_dados_glue(
-        tipo_origem="csv_s3",
-        table="tabela_contrato",
-        description="Tabela CSV",
-        caminho_s3="s3://bucket/csv/tabela_contrato.csv",
-    )
+    with mock.patch.object(
+        main,
+        "obter_configuracao_io_glue",
+        return_value={"group_files": "inPartition", "group_size_bytes": 134217728},
+    ):
+        resultado = job.carregar_dados_glue(
+            tipo_origem="csv_s3",
+            table="tabela_contrato",
+            description="Tabela CSV",
+            caminho_s3="s3://bucket/csv/tabela_contrato.csv",
+        )
 
     assert resultado is dataframe.filter.return_value
     job.glue_context.create_dynamic_frame.from_options.assert_called_once_with(

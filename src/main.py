@@ -13,11 +13,9 @@ from pyspark.sql import DataFrame
 from pyspark.sql.functions import monotonically_increasing_id
 from pyspark.sql.session import SparkSession
 
-from utils import (
-    executar_consultas_sql,
-    gravar_catalogo_glue,
-    obter_predicate_override_ddb,
-)
+from utils import (executar_consultas_sql, gravar_catalogo_glue,
+                   obter_predicate_override_ddb)
+from utils.config_catalogo_glue import obter_configuracao_io_glue
 
 MSG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -29,10 +27,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-DYNAMODB_REGION = "us-east-2"
-GLUE_REGION = "us-east-2"
-GROUP_FILES = "inPartition"
-GROUP_SIZE_BYTES = str(128 * 1024 * 1024)
+AWS_REGION = "us-east-2"
 
 
 class JobGlue:
@@ -132,7 +127,7 @@ class JobGlue:
         glue_context = GlueContext(sc)
         spark = glue_context.spark_session
         job = Job(glue_context)
-        glue_client = boto3.client("glue", region_name=GLUE_REGION)
+        glue_client = boto3.client("glue", region_name=AWS_REGION)
         return sc, glue_context, spark, job, glue_client
 
     def inicializar_rastreio_job(self) -> None:
@@ -159,7 +154,7 @@ class JobGlue:
             return None
 
         try:
-            dynamodb_resource = boto3.resource("dynamodb", region_name=DYNAMODB_REGION)
+            dynamodb_resource = boto3.resource("dynamodb", region_name=AWS_REGION)
             predicate = obter_predicate_override_ddb(
                 dynamodb_resource=dynamodb_resource,
                 job_name=self.args["JOB_NAME"],
@@ -259,6 +254,9 @@ class JobGlue:
             DataFrame carregado da origem configurada.
         """
         predicate = self.resolver_predicate_tabela(table, partition)
+        configuracao_io_glue = obter_configuracao_io_glue()
+        group_files = configuracao_io_glue["group_files"]
+        group_size_bytes = str(configuracao_io_glue["group_size_bytes"])
 
         if tipo_origem == "catalog":
             if not database:
@@ -279,8 +277,8 @@ class JobGlue:
                 "table_name": f"{table}",
                 "useCatalogSchema": use_catalog,
                 "additional_options": {
-                    "groupFiles": GROUP_FILES,
-                    "groupSize": GROUP_SIZE_BYTES,
+                    "groupFiles": group_files,
+                    "groupSize": group_size_bytes,
                 },
             }
 
@@ -307,8 +305,8 @@ class JobGlue:
                 connection_type="s3",
                 connection_options={
                     "paths": [caminho_s3],
-                    "groupFiles": GROUP_FILES,
-                    "groupSize": GROUP_SIZE_BYTES,
+                    "groupFiles": group_files,
+                    "groupSize": group_size_bytes,
                 },
                 format="csv",
                 format_options={
@@ -444,11 +442,18 @@ class JobGlue:
                 "description": "Tabela de Contrato",
                 "database": "data_base_dev",
                 "partition": predicate,
-                "caminho_s3": (
-                    "s3://bucket-dev-975822148093-us-east-2-an/csv/tabela_contrato.csv"
-                ),
-                "tipo_origem": "csv_s3",
-            }
+                "tipo_origem": "catalog",
+            },
+            # {
+            #     "table": "tabela_contrato",
+            #     "description": "Tabela de Contrato",
+            #     "database": "data_base_dev",
+            #     "partition": predicate,
+            #     "caminho_s3": (
+            #         "s3://bucket-dev-975822148093-us-east-2-an/csv/tabela_contrato.csv"
+            #     ),
+            #     "tipo_origem": "csv_s3",
+            # }
         ]
 
     def carregar_fontes(self) -> None:

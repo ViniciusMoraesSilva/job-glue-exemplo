@@ -1,63 +1,15 @@
-"""Funções auxiliares para gravação de resultados no Glue Catalog."""
+"""Funções auxiliares para gravação de resultados no catálogo Glue."""
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from awsglue.dynamicframe import DynamicFrame
 from pyspark.sql import DataFrame
 
-CONFIG_PATH = (
-    Path(__file__).resolve().parent.parent / "config" / "gravar_catalogo_glue.json"
+from .config_catalogo_glue import (
+    obter_configuracao_catalogo_glue,
+    obter_configuracao_io_glue,
 )
-GROUP_FILES_MODE = "inPartition"
-GROUP_SIZE_BYTES = str(128 * 1024 * 1024)
-
-
-def _carregar_configuracao_glue() -> dict:
-    """
-    Carrega o arquivo JSON de configuração da escrita no Glue.
-
-    Returns:
-        Dicionário com a configuração de gravação.
-    """
-    if not CONFIG_PATH.exists():
-        raise FileNotFoundError(
-            f"Arquivo de configuracao do Glue nao encontrado: {CONFIG_PATH}"
-        )
-
-    with CONFIG_PATH.open(encoding="utf-8") as arquivo_config:
-        return json.load(arquivo_config)
-
-
-def _obter_configuracao_catalog_glue(args: dict) -> dict:
-    """
-    Resolve a configuração final do catálogo Glue a partir dos argumentos do job.
-
-    Args:
-        args: Argumentos recebidos pelo job.
-
-    Returns:
-        Configuração final do catálogo Glue já mesclada com os defaults.
-    """
-    ambiente = args.get("AMBIENTE")
-    if not ambiente:
-        raise ValueError("Argumento AMBIENTE nao encontrado.")
-
-    configuracao = _carregar_configuracao_glue()
-    defaults = configuracao.get("defaults")
-    if not defaults:
-        raise ValueError("Bloco defaults nao encontrado na configuracao do Glue.")
-
-    try:
-        configuracao_especifica = configuracao["ambientes"][ambiente]
-    except KeyError as exc:
-        raise ValueError(
-            f"Configuracao de destino Glue nao encontrada para ambiente={ambiente}."
-        ) from exc
-
-    return {**defaults, **configuracao_especifica}
 
 
 def _obter_partition_keys_destino(
@@ -160,7 +112,13 @@ def gravar_catalogo_glue(
         logger: Logger opcional da execução.
     """
     logger = logger or logging.getLogger(__name__)
-    configuracao_catalogo_glue = _obter_configuracao_catalog_glue(args)
+    configuracao_catalogo_glue = obter_configuracao_catalogo_glue(args)
+    configuracao_io_glue = obter_configuracao_io_glue()
+    group_files = configuracao_io_glue["group_files"]
+    group_size_bytes = str(configuracao_io_glue["group_size_bytes"])
+    use_glue_parquet_writer = configuracao_io_glue["use_glue_parquet_writer"]
+    compression = configuracao_io_glue["compression"]
+    block_size_bytes = int(configuracao_io_glue["block_size_bytes"])
     partition_keys = _obter_partition_keys_destino(
         df_entrada,
         configuracao_catalogo_glue,
@@ -194,14 +152,14 @@ def gravar_catalogo_glue(
         enableUpdateCatalog=True,
         updateBehavior="UPDATE_IN_DATABASE",
         partitionKeys=partition_keys,
-        groupFiles=GROUP_FILES_MODE,
-        groupSize=GROUP_SIZE_BYTES,
+        groupFiles=group_files,
+        groupSize=group_size_bytes,
     )
     sink.setFormat(
         "parquet",
-        useGlueParquetWriter=True,
-        compression="snappy",
-        blockSize=int(GROUP_SIZE_BYTES),
+        useGlueParquetWriter=use_glue_parquet_writer,
+        compression=compression,
+        blockSize=block_size_bytes,
     )
     sink.setCatalogInfo(
         catalogDatabase=catalog_database,
