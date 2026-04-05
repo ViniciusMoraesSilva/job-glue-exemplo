@@ -1,7 +1,11 @@
 """Job Glue principal para leitura, processamento SQL e gravação de resultados."""
 
+import json
 import logging
 import sys
+from datetime import datetime
+from string import Formatter
+from pathlib import Path
 from typing import Any
 
 import boto3
@@ -15,7 +19,7 @@ from pyspark.sql.session import SparkSession
 
 from utils import (executar_consultas_sql, gravar_catalogo_glue,
                    obter_predicate_override_ddb)
-from utils.config_catalogo_glue import obter_configuracao_io_glue
+from utils.config_origem_dados import obter_configuracao_leitura_origem
 
 MSG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -28,6 +32,9 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 AWS_REGION = "us-east-2"
+CONFIG_ORIGEM_DADOS_PATH = (
+    Path(__file__).resolve().parent / "config" / "config_origem_dados.json"
+)
 
 
 class JobGlue:
@@ -236,13 +243,13 @@ class JobGlue:
         Carrega dados em ``DataFrame`` a partir do Glue Catalog ou de CSV no S3.
 
         Args:
-            tipo_origem: Tipo da origem, como ``catalog`` ou ``csv_s3``.
+            tipo_origem: Tipo da origem, como ``catalogo`` ou ``csv``.
             table: Nome lógico da tabela/view no fluxo.
             description: Descrição amigável usada nos logs.
-            database: Database do Glue Catalog quando a origem for ``catalog``.
+            database: Database do Glue Catalog quando a origem for ``catalogo``.
             partition: Predicate base da leitura.
             use_catalog: Indica se o schema do catálogo deve ser usado na leitura.
-            caminho_s3: Caminho do arquivo CSV no S3 quando a origem for ``csv_s3``.
+            caminho_s3: Caminho do arquivo CSV no S3 quando a origem for ``csv``.
             header: Indica se o CSV possui cabeçalho.
             delimiter: Delimitador do arquivo CSV.
             infer_schema: Define se o schema do CSV será inferido.
@@ -254,14 +261,14 @@ class JobGlue:
             DataFrame carregado da origem configurada.
         """
         predicate = self.resolver_predicate_tabela(table, partition)
-        configuracao_io_glue = obter_configuracao_io_glue()
-        group_files = configuracao_io_glue["group_files"]
-        group_size_bytes = str(configuracao_io_glue["group_size_bytes"])
+        configuracao_leitura_origem = obter_configuracao_leitura_origem()
+        group_files = configuracao_leitura_origem["group_files"]
+        group_size_bytes = str(configuracao_leitura_origem["group_size_bytes"])
 
-        if tipo_origem == "catalog":
+        if tipo_origem == "catalogo":
             if not database:
                 raise ValueError(
-                    "O parametro 'database' e obrigatorio para tipo_origem='catalog'."
+                    "O parametro 'database' e obrigatorio para tipo_origem='catalogo'."
                 )
 
             logger.info(
@@ -286,10 +293,10 @@ class JobGlue:
                 parametros_leitura["push_down_predicate"] = predicate
 
             df = self.glue_context.create_data_frame.from_catalog(**parametros_leitura)
-        elif tipo_origem == "csv_s3":
+        elif tipo_origem == "csv":
             if not caminho_s3:
                 raise ValueError(
-                    "O parametro 'caminho_s3' e obrigatorio para tipo_origem='csv_s3'."
+                    "O parametro 'caminho_s3' e obrigatorio para tipo_origem='csv'."
                 )
 
             logger.info(
@@ -328,7 +335,7 @@ class JobGlue:
                 )
                 df = df.filter(predicate)
         else:
-            raise ValueError("tipo_origem invalido. Use 'catalog' ou 'csv_s3'.")
+            raise ValueError("tipo_origem invalido. Use 'catalogo' ou 'csv'.")
 
         logger.info(
             "[+] Total de linhas lidos do datamesh do %s: %s",
@@ -341,7 +348,7 @@ class JobGlue:
         self,
         table: str,
         description: str,
-        tipo_origem: str = "catalog",
+        tipo_origem: str = "catalogo",
         database: str = None,
         partition: str = None,
         caminho_s3: str = None,
@@ -385,7 +392,7 @@ class JobGlue:
 
             database_origem = (
                 "dblocal"
-                if tipo_origem == "catalog"
+                if tipo_origem == "catalogo"
                 and self.args["AMBIENTE"] != "prd"
                 and self.args["DBLOCAL"].lower() == "true"
                 else database
@@ -426,6 +433,183 @@ class JobGlue:
             logger.exception("[CARREGAR_FONTES_DADOS] Erro ao carregar fonte")
             raise
 
+    def carregar_config_origem_dados(self) -> dict[str, Any]:
+        """
+        Carrega a configuração declarativa das origens de dados.
+
+        Returns:
+            Configuração completa das origens de dados no JSON.
+        """
+        if not CONFIG_ORIGEM_DADOS_PATH.exists():
+            raise FileNotFoundError(
+                "Arquivo de configuracao das origens nao encontrado: "
+                f"{CONFIG_ORIGEM_DADOS_PATH}"
+            )
+
+        with CONFIG_ORIGEM_DADOS_PATH.open(encoding="utf-8") as arquivo_config:
+            return json.load(arquivo_config)
+
+    def listar_origens_configuradas(self) -> list[dict[str, Any]]:
+        """
+        Consolida as origens configuradas dos blocos ``catalogo`` e ``csv``.
+
+        Returns:
+            Lista de origens com seu respectivo bloco de origem.
+        """
+        configuracao_origens = self.carregar_config_origem_dados()
+        configuracao_catalogo = configuracao_origens.get("catalogo", {})
+        configuracao_csv = configuracao_origens.get("csv", {})
+        origens_catalogo = configuracao_catalogo.get("fontes", [])
+        origens_csv = configuracao_csv.get("fontes", [])
+
+        return [
+            {"bloco_origem": "catalogo", **origem}
+            for origem in origens_catalogo
+        ] + [
+            {"bloco_origem": "csv", **origem}
+            for origem in origens_csv
+        ]
+
+    def montar_contexto_templates_origem(self) -> dict[str, str]:
+        """
+        Monta o contexto permitido para resolução de placeholders das origens.
+
+        Returns:
+            Dicionário com variáveis dinâmicas autorizadas.
+        """
+        data_ref = self.args["DATA_REF"]
+
+        if len(data_ref) == 6:
+            data_ref_datetime = datetime.strptime(data_ref, "%Y%m")
+            ano_mes_data_ref = data_ref
+        elif len(data_ref) == 8:
+            data_ref_datetime = datetime.strptime(data_ref, "%Y%m%d")
+            ano_mes_data_ref = data_ref[:6]
+        else:
+            raise ValueError(
+                "Argumento DATA_REF invalido. Use os formatos YYYYMM ou YYYYMMDD."
+            )
+
+        primeiro_dia_mes_atual = data_ref_datetime.replace(day=1)
+        if primeiro_dia_mes_atual.month == 1:
+            ano_mes_anterior = f"{primeiro_dia_mes_atual.year - 1}12"
+        else:
+            ano_mes_anterior = (
+                f"{primeiro_dia_mes_atual.year}"
+                f"{primeiro_dia_mes_atual.month - 1:02d}"
+            )
+
+        return {
+            "DATA_REF": data_ref,
+            "DATA_ATUAL": datetime.now().strftime("%Y%m%d"),
+            "ANO_DATA_REF": f"{data_ref_datetime.year}",
+            "MES_DATA_REF": f"{data_ref_datetime.month:02d}",
+            "ANO_MES_DATA_REF": ano_mes_data_ref,
+            "MES_ANTERIOR": ano_mes_anterior[-2:],
+            "ANO_MES_ANTERIOR": ano_mes_anterior,
+        }
+
+    def resolver_template_campo_origem(
+        self,
+        campo: str,
+        valor: Any,
+        contexto: dict[str, str],
+    ) -> Any:
+        """
+        Resolve placeholders autorizados em um campo da configuração de origem.
+
+        Args:
+            campo: Nome do campo da fonte.
+            valor: Valor configurado no JSON.
+            contexto: Contexto dinâmico permitido para substituição.
+
+        Returns:
+            Valor final resolvido.
+        """
+        if not isinstance(valor, str):
+            return valor
+
+        placeholders = [
+            nome_campo
+            for _, nome_campo, _, _ in Formatter().parse(valor)
+            if nome_campo is not None
+        ]
+
+        placeholders_desconhecidos = [
+            placeholder
+            for placeholder in placeholders
+            if placeholder not in contexto
+        ]
+        if placeholders_desconhecidos:
+            raise ValueError(
+                f"Placeholder desconhecido na configuracao da origem para o campo {campo}: "
+                + ", ".join(placeholders_desconhecidos)
+            )
+
+        return valor.format(**contexto)
+
+    def resolver_origem_configurada(
+        self,
+        origem: dict[str, Any],
+        contexto: dict[str, str],
+    ) -> dict[str, Any]:
+        """
+        Resolve dinamicamente os campos textuais de uma origem configurada.
+
+        Args:
+            origem: Dicionário bruto lido do JSON.
+            contexto: Contexto permitido para substituição.
+
+        Returns:
+            Dicionário com valores resolvidos da origem.
+        """
+        return {
+            campo: self.resolver_template_campo_origem(campo, valor, contexto)
+            for campo, valor in origem.items()
+        }
+
+    def mapear_origem_para_carregar_catalogo(
+        self, origem: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Converte a origem declarativa para o contrato interno de ``carregar_catalogo``.
+
+        Args:
+            origem: Origem já resolvida dinamicamente.
+
+        Returns:
+            Dicionário final compatível com ``carregar_catalogo``.
+        """
+        bloco_origem = origem["bloco_origem"]
+
+        if bloco_origem == "catalogo":
+            return {
+                "database": origem["database_origem"],
+                "table": origem["tabela_origem"],
+                "description": origem["descricao_origem"],
+                "partition": origem.get("filtro_origem"),
+                "tipo_origem": "catalogo",
+            }
+
+        if bloco_origem == "csv":
+            return {
+                "caminho_s3": origem["caminho_s3_origem"],
+                "table": origem["nome_view"],
+                "description": origem["descricao_origem"],
+                "partition": origem.get("filtro_origem"),
+                "tipo_origem": "csv",
+                "header": origem.get("header", True),
+                "delimiter": origem.get("delimiter", ","),
+                "infer_schema": origem.get("infer_schema", True),
+                "encoding": origem.get("encoding", "UTF-8"),
+                "quote": origem.get("quote", '"'),
+                "escape": origem.get("escape", "\\"),
+            }
+
+        raise ValueError(
+            "Bloco de origem invalido. Use 'catalogo' ou 'csv'."
+        )
+
     def montar_fontes(self) -> list[dict[str, Any]]:
         """
         Monta a lista declarativa de fontes de dados da execução atual.
@@ -433,27 +617,14 @@ class JobGlue:
         Returns:
             Lista de definições de fonte compatíveis com ``carregar_catalogo``.
         """
-        data_ref = self.args["DATA_REF"]
-        predicate = f"data_base = '{data_ref}'"
+        contexto = self.montar_contexto_templates_origem()
+        origens_configuradas = self.listar_origens_configuradas()
 
         return [
-            {
-                "table": "tabela_contrato",
-                "description": "Tabela de Contrato",
-                "database": "data_base_dev",
-                "partition": predicate,
-                "tipo_origem": "catalog",
-            },
-            # {
-            #     "table": "tabela_contrato",
-            #     "description": "Tabela de Contrato",
-            #     "database": "data_base_dev",
-            #     "partition": predicate,
-            #     "caminho_s3": (
-            #         "s3://bucket-dev-975822148093-us-east-2-an/csv/tabela_contrato.csv"
-            #     ),
-            #     "tipo_origem": "csv_s3",
-            # }
+            self.mapear_origem_para_carregar_catalogo(
+                self.resolver_origem_configurada(origem, contexto)
+            )
+            for origem in origens_configuradas
         ]
 
     def carregar_fontes(self) -> None:

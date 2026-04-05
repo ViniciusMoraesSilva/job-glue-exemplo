@@ -11,12 +11,17 @@ from test._dependency_stubs import install_dependency_stubs
 install_dependency_stubs()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from utils.config_catalogo_glue import obter_configuracao_io_glue  # noqa: E402
+from utils.config_destino_dados import (  # noqa: E402
+    obter_configuracao_destino,
+    obter_configuracao_destino_dados,
+)
+from utils.config_origem_dados import obter_configuracao_leitura_origem  # noqa: E402
 from utils.executar_consultas_sql import (  # noqa: E402
     _separar_consultas_sql,
     executar_consultas_sql,
 )
 from utils.gravar_catalogo_glue import (  # noqa: E402
+    _montar_caminho_arquivo_csv_destino,
     _montar_caminho_destino_s3,
     _obter_partition_keys_destino,
     gravar_catalogo_glue,
@@ -86,7 +91,7 @@ def test_obter_partition_keys_destino_valida_colunas_existentes() -> None:
 
     partition_keys = _obter_partition_keys_destino(
         df_entrada,
-        {"partition_keys_destino": ["data_base"]},
+        {"particao_tabela_destino": ["data_base"]},
     )
 
     assert partition_keys == ["data_base"]
@@ -95,37 +100,139 @@ def test_obter_partition_keys_destino_valida_colunas_existentes() -> None:
 def test_montar_caminho_destino_s3_concatena_tabela() -> None:
     caminho = _montar_caminho_destino_s3(
         {
-            "s3_saida_parquet": "s3://bucket-dev",
-            "catalog_table_name_destino": "import_credito",
+            "s3_destino": "s3://bucket-dev",
+            "nome_tabela_destino": "import_credito",
         }
     )
 
     assert caminho == "s3://bucket-dev/import_credito/"
 
 
-def test_obter_configuracao_io_glue_retorna_group_size_128mb() -> None:
-    configuracao_io_glue = obter_configuracao_io_glue()
+def test_montar_caminho_arquivo_csv_destino_concatena_tabela_e_arquivo() -> None:
+    caminho = _montar_caminho_arquivo_csv_destino(
+        {
+            "s3_destino": "s3://bucket-csv-dev",
+            "nome_pasta_destino": "import_credito",
+            "nome_arquivo_csv": "arquivo_final.csv",
+        }
+    )
 
-    assert configuracao_io_glue["group_files"] == "inPartition"
-    assert configuracao_io_glue["group_size_bytes"] == 134217728
-    assert configuracao_io_glue["block_size_bytes"] == 134217728
+    assert caminho == "s3://bucket-csv-dev/import_credito/arquivo_final.csv"
+
+
+def test_obter_configuracao_destino_retorna_group_size_128mb() -> None:
+    configuracao_destino = obter_configuracao_destino()
+
+    assert configuracao_destino["group_files"] == "inPartition"
+    assert configuracao_destino["group_size_bytes"] == 134217728
+    assert configuracao_destino["block_size_bytes"] == 134217728
+
+
+def test_obter_configuracao_leitura_origem_retorna_group_size_128mb() -> None:
+    configuracao_leitura_origem = obter_configuracao_leitura_origem()
+
+    assert configuracao_leitura_origem["group_files"] == "inPartition"
+    assert configuracao_leitura_origem["group_size_bytes"] == 134217728
+
+
+
+
+@mock.patch("utils.config_destino_dados.carregar_config_destino_dados")
+def test_obter_configuracao_destino_dados_mescla_bloco_ativo_com_ambiente(
+    mock_carregar_config_destino_dados: mock.Mock,
+) -> None:
+    mock_carregar_config_destino_dados.return_value = {
+        "tipo_saida_destino": "csv",
+        "catalogo": {
+            "nome_database_destino": "data_base_dev",
+            "nome_tabela_destino": "import_catalogo",
+            "particao_tabela_destino": ["data_base"],
+            "group_files": "inPartition",
+            "group_size_bytes": 134217728,
+            "use_glue_parquet_writer": True,
+            "compression": "snappy",
+            "block_size_bytes": 134217728,
+        },
+        "csv": {
+            "nome_pasta_destino": "import_csv",
+            "nome_arquivo_csv": "arquivo_final.csv",
+        },
+        "ambientes": {
+            "dev": {"s3_destino": "s3://bucket-dev"},
+        },
+    }
+
+    configuracao = obter_configuracao_destino_dados({"AMBIENTE": "dev"})
+
+    assert configuracao == {
+        "nome_pasta_destino": "import_csv",
+        "nome_arquivo_csv": "arquivo_final.csv",
+        "s3_destino": "s3://bucket-dev",
+        "tipo_saida_destino": "csv",
+    }
+
+
+@mock.patch("utils.config_destino_dados.carregar_config_destino_dados")
+def test_obter_configuracao_destino_dados_erro_quando_ambiente_nao_existe(
+    mock_carregar_config_destino_dados: mock.Mock,
+) -> None:
+    mock_carregar_config_destino_dados.return_value = {
+        "tipo_saida_destino": "csv",
+        "catalogo": {},
+        "csv": {},
+        "ambientes": {"dev": {"s3_destino": "s3://bucket-dev"}},
+    }
+
+    try:
+        obter_configuracao_destino_dados({"AMBIENTE": "prd"})
+    except ValueError as exc:
+        assert (
+            str(exc)
+            == "Configuracao de destino de dados nao encontrada para ambiente=prd."
+        )
+    else:  # pragma: no cover - garantia explícita
+        raise AssertionError("Era esperado ValueError para ambiente inexistente.")
+
+
+@mock.patch("utils.config_destino_dados.carregar_config_destino_dados")
+def test_obter_configuracao_destino_dados_erro_quando_tipo_saida_invalido(
+    mock_carregar_config_destino_dados: mock.Mock,
+) -> None:
+    mock_carregar_config_destino_dados.return_value = {
+        "tipo_saida_destino": "json",
+        "catalogo": {},
+        "csv": {},
+        "ambientes": {"dev": {"s3_destino": "s3://bucket-dev"}},
+    }
+
+    try:
+        obter_configuracao_destino_dados({"AMBIENTE": "dev"})
+    except ValueError as exc:
+        assert (
+            str(exc)
+            == "Configuracao tipo_saida_destino invalida. Use 'catalogo' ou 'csv'."
+        )
+    else:  # pragma: no cover - garantia explícita
+        raise AssertionError("Era esperado ValueError para tipo_saida_destino invalido.")
 
 
 @mock.patch("utils.gravar_catalogo_glue.DynamicFrame")
-@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_io_glue")
-@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_catalogo_glue")
-def test_gravar_catalogo_glue_escreve_no_sink(
-    mock_obter_configuracao_catalogo_glue: mock.Mock,
-    mock_obter_configuracao_io_glue: mock.Mock,
+@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_destino")
+@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_destino_dados")
+def test_gravar_catalogo_glue_escreve_no_sink_quando_tipo_saida_e_catalogo(
+    mock_obter_configuracao_destino_dados: mock.Mock,
+    mock_obter_configuracao_destino: mock.Mock,
     mock_dynamic_frame: mock.Mock,
 ) -> None:
-    mock_obter_configuracao_catalogo_glue.return_value = {
-        "partition_keys_destino": ["data_base"],
-        "s3_saida_parquet": "s3://bucket-dev",
-        "catalog_table_name_destino": "import_credito",
-        "catalog_database_destino": "data_base_dev",
+    mock_obter_configuracao_destino_dados.return_value = {
+        "tipo_saida_destino": "catalogo",
+        "particao_tabela_destino": ["data_base"],
+        "s3_destino": "s3://bucket-dev",
+        "nome_tabela_destino": "import_credito",
+        "nome_database_destino": "data_base_dev",
+        "nome_arquivo_csv": "arquivo_final.csv",
     }
-    mock_obter_configuracao_io_glue.return_value = {
+    mock_obter_configuracao_destino.return_value = {
         "group_files": "inPartition",
         "group_size_bytes": 134217728,
         "use_glue_parquet_writer": True,
@@ -140,7 +247,6 @@ def test_gravar_catalogo_glue_escreve_no_sink(
     df_entrada = mock.Mock()
     df_entrada.columns = ["data_base", "valor"]
     df_entrada.select.return_value = select_result
-    df_entrada.count.return_value = 10
 
     sink = mock.Mock()
     glue_context = mock.Mock()
@@ -176,3 +282,179 @@ def test_gravar_catalogo_glue_escreve_no_sink(
         catalogTableName="import_credito",
     )
     sink.writeFrame.assert_called_once()
+    df_entrada.coalesce.assert_not_called()
+
+
+@mock.patch("utils.gravar_catalogo_glue.boto3.client")
+@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_destino_dados")
+def test_gravar_catalogo_glue_escreve_csv_com_header_true(
+    mock_obter_configuracao_destino_dados: mock.Mock,
+    mock_boto3_client: mock.Mock,
+) -> None:
+    mock_obter_configuracao_destino_dados.return_value = {
+        "tipo_saida_destino": "csv",
+        "particao_tabela_destino": ["data_base"],
+        "s3_destino": "s3://bucket-csv-dev",
+        "nome_pasta_destino": "import_credito",
+        "nome_database_destino": "data_base_dev",
+        "nome_arquivo_csv": "arquivo_final.csv",
+        "incluir_cabecalho": True,
+    }
+
+    df_entrada = mock.Mock()
+    df_entrada.columns = ["data_base", "valor"]
+    df_coalescido = mock.Mock()
+    writer = mock.Mock()
+    mode_writer = mock.Mock()
+    option_writer = mock.Mock()
+    df_entrada.coalesce.return_value = df_coalescido
+    df_coalescido.write = writer
+    writer.mode.return_value = mode_writer
+    mode_writer.option.return_value = option_writer
+
+    glue_context = mock.Mock()
+    s3_client = mock.Mock()
+    s3_client.list_objects_v2.return_value = {
+        "Contents": [
+            {"Key": "import_credito/_tmp/part-0000.csv"},
+            {"Key": "import_credito/_tmp/_SUCCESS"},
+        ]
+    }
+    mock_boto3_client.return_value = s3_client
+
+    gravar_catalogo_glue(
+        glue_context=glue_context,
+        df_entrada=df_entrada,
+        args={"AMBIENTE": "dev"},
+    )
+
+    glue_context.getSink.assert_not_called()
+    assert glue_context.purge_s3_path.call_args_list == [
+        mock.call(
+            "s3://bucket-csv-dev/import_credito/_tmp/",
+            {"retentionPeriod": 0},
+        ),
+        mock.call(
+            "s3://bucket-csv-dev/import_credito/_tmp/",
+            {"retentionPeriod": 0},
+        ),
+    ]
+    df_entrada.coalesce.assert_called_once_with(1)
+    writer.mode.assert_called_once_with("overwrite")
+    mode_writer.option.assert_called_once_with("header", True)
+    option_writer.csv.assert_called_once_with(
+        "s3://bucket-csv-dev/import_credito/_tmp/"
+    )
+    s3_client.list_objects_v2.assert_called_once_with(
+        Bucket="bucket-csv-dev",
+        Prefix="import_credito/_tmp/",
+    )
+    s3_client.delete_object.assert_called_once_with(
+        Bucket="bucket-csv-dev",
+        Key="import_credito/arquivo_final.csv",
+    )
+    s3_client.copy_object.assert_called_once_with(
+        Bucket="bucket-csv-dev",
+        Key="import_credito/arquivo_final.csv",
+        CopySource={
+            "Bucket": "bucket-csv-dev",
+            "Key": "import_credito/_tmp/part-0000.csv",
+        },
+    )
+
+
+@mock.patch("utils.gravar_catalogo_glue.boto3.client")
+@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_destino_dados")
+def test_gravar_catalogo_glue_escreve_csv_com_header_false(
+    mock_obter_configuracao_destino_dados: mock.Mock,
+    mock_boto3_client: mock.Mock,
+) -> None:
+    mock_obter_configuracao_destino_dados.return_value = {
+        "tipo_saida_destino": "csv",
+        "particao_tabela_destino": ["data_base"],
+        "s3_destino": "s3://bucket-csv-dev",
+        "nome_pasta_destino": "import_credito",
+        "nome_database_destino": "data_base_dev",
+        "nome_arquivo_csv": "arquivo_final.csv",
+        "incluir_cabecalho": False,
+    }
+
+    df_entrada = mock.Mock()
+    df_entrada.columns = ["data_base", "valor"]
+    df_coalescido = mock.Mock()
+    writer = mock.Mock()
+    mode_writer = mock.Mock()
+    option_writer = mock.Mock()
+    df_entrada.coalesce.return_value = df_coalescido
+    df_coalescido.write = writer
+    writer.mode.return_value = mode_writer
+    mode_writer.option.return_value = option_writer
+
+    glue_context = mock.Mock()
+    s3_client = mock.Mock()
+    s3_client.list_objects_v2.return_value = {
+        "Contents": [
+            {"Key": "import_credito/_tmp/part-0000.csv"},
+        ]
+    }
+    mock_boto3_client.return_value = s3_client
+
+    gravar_catalogo_glue(
+        glue_context=glue_context,
+        df_entrada=df_entrada,
+        args={"AMBIENTE": "dev"},
+    )
+
+    glue_context.getSink.assert_not_called()
+    mode_writer.option.assert_called_once_with("header", False)
+    option_writer.csv.assert_called_once_with(
+        "s3://bucket-csv-dev/import_credito/_tmp/"
+    )
+
+
+@mock.patch("utils.gravar_catalogo_glue.boto3.client")
+@mock.patch("utils.gravar_catalogo_glue.obter_configuracao_destino_dados")
+def test_gravar_catalogo_glue_escreve_csv_com_fallback_header_true(
+    mock_obter_configuracao_destino_dados: mock.Mock,
+    mock_boto3_client: mock.Mock,
+) -> None:
+    mock_obter_configuracao_destino_dados.return_value = {
+        "tipo_saida_destino": "csv",
+        "particao_tabela_destino": ["data_base"],
+        "s3_destino": "s3://bucket-csv-dev",
+        "nome_pasta_destino": "import_credito",
+        "nome_database_destino": "data_base_dev",
+        "nome_arquivo_csv": "arquivo_final.csv",
+    }
+
+    df_entrada = mock.Mock()
+    df_entrada.columns = ["data_base", "valor"]
+    df_coalescido = mock.Mock()
+    writer = mock.Mock()
+    mode_writer = mock.Mock()
+    option_writer = mock.Mock()
+    df_entrada.coalesce.return_value = df_coalescido
+    df_coalescido.write = writer
+    writer.mode.return_value = mode_writer
+    mode_writer.option.return_value = option_writer
+
+    glue_context = mock.Mock()
+    s3_client = mock.Mock()
+    s3_client.list_objects_v2.return_value = {
+        "Contents": [
+            {"Key": "import_credito/_tmp/part-0000.csv"},
+        ]
+    }
+    mock_boto3_client.return_value = s3_client
+
+    gravar_catalogo_glue(
+        glue_context=glue_context,
+        df_entrada=df_entrada,
+        args={"AMBIENTE": "dev"},
+    )
+
+    glue_context.getSink.assert_not_called()
+    mode_writer.option.assert_called_once_with("header", True)
+    option_writer.csv.assert_called_once_with(
+        "s3://bucket-csv-dev/import_credito/_tmp/"
+    )

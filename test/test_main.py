@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from unittest import mock
@@ -64,13 +65,235 @@ def test_resolver_predicate_tabela_usa_predicate_argumento() -> None:
 def test_montar_fontes_retorna_lista_declarativa() -> None:
     job = main.JobGlue.__new__(main.JobGlue)
     job.args = {"DATA_REF": "202501"}
+    job.carregar_config_origem_dados = mock.Mock(
+        return_value={
+            "catalogo": {
+                "fontes": [
+                    {
+                        "tabela_origem": "tabela_contrato",
+                        "descricao_origem": "Tabela de Contrato",
+                        "database_origem": "data_base_dev",
+                        "filtro_origem": "data_base = '{DATA_REF}'",
+                    }
+                ]
+            },
+            "csv": {
+                "fontes": []
+            },
+        }
+    )
 
     fontes = job.montar_fontes()
 
     assert len(fontes) == 1
     assert fontes[0]["table"] == "tabela_contrato"
     assert fontes[0]["partition"] == "data_base = '202501'"
-    assert fontes[0]["tipo_origem"] == "csv_s3"
+    assert fontes[0]["tipo_origem"] == "catalogo"
+    assert fontes[0]["database"] == "data_base_dev"
+
+
+def test_carregar_config_origem_dados_retorna_config_do_json(tmp_path: Path) -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    arquivo_config = tmp_path / "config_origem_dados.json"
+    arquivo_config.write_text(
+        json.dumps(
+            {
+                "catalogo": {
+                    "fontes": [
+                        {
+                            "tabela_origem": "tabela_contrato",
+                        }
+                    ]
+                },
+                "csv": {"fontes": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with mock.patch.object(main, "CONFIG_ORIGEM_DADOS_PATH", arquivo_config):
+        config = job.carregar_config_origem_dados()
+
+    assert config == {
+        "catalogo": {"fontes": [{"tabela_origem": "tabela_contrato"}]},
+        "csv": {"fontes": []},
+    }
+
+
+def test_listar_origens_configuradas_consolida_blocos_catalogo_e_csv() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.carregar_config_origem_dados = mock.Mock(
+        return_value={
+            "catalogo": {
+                "fontes": [{"tabela_origem": "tabela_1"}]
+            },
+            "csv": {
+                "fontes": [
+                    {
+                        "nome_view": "view_csv_1",
+                        "header": False,
+                        "delimiter": ";",
+                    }
+                ]
+            },
+        }
+    )
+
+    origens = job.listar_origens_configuradas()
+
+    assert origens == [
+        {"bloco_origem": "catalogo", "tabela_origem": "tabela_1"},
+        {
+            "bloco_origem": "csv",
+            "header": False,
+            "delimiter": ";",
+            "nome_view": "view_csv_1",
+        },
+    ]
+
+
+def test_montar_contexto_templates_origem_resolve_mes_anterior() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.args = {"DATA_REF": "202501"}
+
+    contexto = job.montar_contexto_templates_origem()
+
+    assert contexto["DATA_REF"] == "202501"
+    assert contexto["ANO_MES_DATA_REF"] == "202501"
+    assert contexto["MES_ANTERIOR"] == "12"
+    assert contexto["ANO_MES_ANTERIOR"] == "202412"
+
+
+def test_resolver_origem_configurada_resolve_placeholders_em_catalogo_e_csv() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    contexto = {
+        "DATA_REF": "202501",
+        "ANO_MES_ANTERIOR": "202412",
+    }
+
+    origem_catalogo = job.resolver_origem_configurada(
+        {
+            "bloco_origem": "catalogo",
+            "tabela_origem": "tabela_contrato",
+            "filtro_origem": "data_base = '{DATA_REF}'",
+        },
+        contexto,
+    )
+    origem_csv = job.resolver_origem_configurada(
+        {
+            "bloco_origem": "csv",
+            "nome_view": "tabela_csv",
+            "caminho_s3_origem": "s3://bucket/base_{ANO_MES_ANTERIOR}.csv",
+        },
+        contexto,
+    )
+
+    assert origem_catalogo["filtro_origem"] == "data_base = '202501'"
+    assert origem_csv["caminho_s3_origem"] == "s3://bucket/base_202412.csv"
+
+
+def test_resolver_origem_configurada_erro_quando_placeholder_desconhecido() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+
+    try:
+        job.resolver_origem_configurada(
+            {
+                "bloco_origem": "catalogo",
+                "tabela_origem": "tabela_contrato",
+                "filtro_origem": "data_base = '{DATA_INEXISTENTE}'",
+            },
+            {"DATA_REF": "202501"},
+        )
+    except ValueError as exc:
+        assert (
+            str(exc)
+            == "Placeholder desconhecido na configuracao da origem para o campo filtro_origem: DATA_INEXISTENTE"
+        )
+    else:  # pragma: no cover - garantia explícita
+        raise AssertionError("Era esperado ValueError para placeholder desconhecido.")
+
+
+def test_mapear_origem_para_carregar_catalogo_no_bloco_catalogo() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+
+    origem = job.mapear_origem_para_carregar_catalogo(
+        {
+            "bloco_origem": "catalogo",
+            "tabela_origem": "tabela_contrato",
+            "descricao_origem": "Tabela de Contrato",
+            "database_origem": "data_base_dev",
+            "filtro_origem": "data_base = '202501'",
+        }
+    )
+
+    assert origem == {
+        "table": "tabela_contrato",
+        "description": "Tabela de Contrato",
+        "database": "data_base_dev",
+        "partition": "data_base = '202501'",
+        "tipo_origem": "catalogo",
+    }
+
+
+def test_mapear_origem_para_carregar_catalogo_no_bloco_csv() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+
+    origem = job.mapear_origem_para_carregar_catalogo(
+        {
+            "bloco_origem": "csv",
+            "nome_view": "tabela_csv",
+            "descricao_origem": "Tabela CSV",
+            "caminho_s3_origem": "s3://bucket/csv/tabela.csv",
+            "filtro_origem": "data_base = '202501'",
+            "header": False,
+            "delimiter": ";",
+            "infer_schema": False,
+            "encoding": "latin1",
+            "quote": "'",
+            "escape": "/",
+        }
+    )
+
+    assert origem == {
+        "table": "tabela_csv",
+        "description": "Tabela CSV",
+        "caminho_s3": "s3://bucket/csv/tabela.csv",
+        "partition": "data_base = '202501'",
+        "tipo_origem": "csv",
+        "header": False,
+        "delimiter": ";",
+        "infer_schema": False,
+        "encoding": "latin1",
+        "quote": "'",
+        "escape": "/",
+    }
+
+
+def test_mapear_origem_para_carregar_catalogo_no_bloco_csv_com_fallback_padrao() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+
+    origem = job.mapear_origem_para_carregar_catalogo(
+        {
+            "bloco_origem": "csv",
+            "nome_view": "tabela_csv",
+            "descricao_origem": "Tabela CSV",
+            "caminho_s3_origem": "s3://bucket/csv/tabela.csv",
+        }
+    )
+
+    assert origem == {
+        "table": "tabela_csv",
+        "description": "Tabela CSV",
+        "caminho_s3": "s3://bucket/csv/tabela.csv",
+        "partition": None,
+        "tipo_origem": "csv",
+        "header": True,
+        "delimiter": ",",
+        "infer_schema": True,
+        "encoding": "UTF-8",
+        "quote": '"',
+        "escape": "\\",
+    }
 
 
 def test_carregar_fontes_itera_sobre_montar_fontes() -> None:
@@ -105,11 +328,11 @@ def test_carregar_dados_glue_catalog_passa_group_files_e_group_size() -> None:
 
     with mock.patch.object(
         main,
-        "obter_configuracao_io_glue",
+        "obter_configuracao_leitura_origem",
         return_value={"group_files": "inPartition", "group_size_bytes": 134217728},
     ):
         resultado = job.carregar_dados_glue(
-            tipo_origem="catalog",
+            tipo_origem="catalogo",
             table="tabela_contrato",
             description="Tabela de Contrato",
             database="data_base_dev",
@@ -140,11 +363,11 @@ def test_carregar_dados_glue_csv_usa_dynamic_frame_com_grouping() -> None:
 
     with mock.patch.object(
         main,
-        "obter_configuracao_io_glue",
+        "obter_configuracao_leitura_origem",
         return_value={"group_files": "inPartition", "group_size_bytes": 134217728},
     ):
         resultado = job.carregar_dados_glue(
-            tipo_origem="csv_s3",
+            tipo_origem="csv",
             table="tabela_contrato",
             description="Tabela CSV",
             caminho_s3="s3://bucket/csv/tabela_contrato.csv",
@@ -169,3 +392,25 @@ def test_carregar_dados_glue_csv_usa_dynamic_frame_com_grouping() -> None:
         },
     )
     dataframe.filter.assert_called_once_with("data_base = '202501'")
+
+
+def test_carregar_dados_glue_erro_quando_tipo_origem_invalido() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.resolver_predicate_tabela = mock.Mock(return_value=None)
+
+    with mock.patch.object(
+        main,
+        "obter_configuracao_leitura_origem",
+        return_value={"group_files": "inPartition", "group_size_bytes": 134217728},
+    ):
+        try:
+            job.carregar_dados_glue(
+                tipo_origem="api",
+                table="tabela_contrato",
+                description="Tabela API",
+            )
+        except ValueError as exc:
+            assert str(exc) == "tipo_origem invalido. Use 'catalogo' ou 'csv'."
+        else:  # pragma: no cover - garantia explícita
+            raise AssertionError("Era esperado ValueError para tipo_origem invalido.")
+

@@ -10,7 +10,6 @@ WHERE
 SELECT
     num_contrato,
     vlr_cred_mes,
-    produto,
     data_base
 FROM
     query_temp_1;
