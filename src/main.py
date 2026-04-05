@@ -44,6 +44,7 @@ class JobGlue:
         self.args = self.resolver_argumentos_job()
         self.predicates = self.resolver_argumento_predicates()
         self.usar_predicate_override_ddb = self.resolver_flag_predicate_override_ddb()
+        self.predicates_override_ddb = self.carregar_predicates_override_ddb()
         self.sc, self.glue_context, self.spark, self.job, self.glue_client = (
             self.inicializar_o_contexto()
         )
@@ -147,58 +148,58 @@ class JobGlue:
             logger.exception("[INICIALIZAR_RASTREIO_JOB] Erro ao inicializar job")
             raise
 
-    def buscar_predicate_override_ddb(self, table: str) -> str | None:
+    def carregar_predicates_override_ddb(self) -> dict[str, str]:
         """
-        Busca um predicate override no DynamoDB para a tabela informada.
-
-        Args:
-            table: Nome lógico da tabela usada no fluxo.
+        Carrega predicates override do DynamoDB uma única vez por execução.
 
         Returns:
-            Predicate resolvido ou ``None`` quando não houver override aplicável.
+            Dicionário ``tabela -> predicate`` quando houver configuração
+            aplicável. Retorna dicionário vazio em caso de ausência de
+            configuração, desabilitação ou falha de consulta.
         """
         if not self.usar_predicate_override_ddb:
-            return None
+            return {}
 
         try:
             dynamodb_resource = boto3.resource("dynamodb", region_name=AWS_REGION)
-            predicate = obter_predicate_override_ddb(
+            predicates_override = obter_predicate_override_ddb(
                 dynamodb_resource=dynamodb_resource,
                 job_name=self.args["JOB_NAME"],
-                table_name=table,
                 data_ref=self.args["DATA_REF"],
             )
 
-            if predicate:
+            quantidade_predicates = len(predicates_override)
+            if quantidade_predicates > 0:
                 logger.warning(
-                    "Utilizando predicate override do DynamoDB para a tabela %s: %s",
-                    table,
-                    predicate,
+                    "Preload de predicate override do DynamoDB concluido para %s em DATA_REF=%s. Quantidade de predicates encontrados: %s",
+                    self.args["JOB_NAME"],
+                    self.args["DATA_REF"],
+                    quantidade_predicates,
                 )
             else:
                 logger.info(
-                    "Nenhum predicate override encontrado no DynamoDB para a chamada %s#%s",
+                    "Nenhum predicate override encontrado no DynamoDB para a execucao %s em DATA_REF=%s",
                     self.args["JOB_NAME"],
-                    table,
+                    self.args["DATA_REF"],
                 )
 
-            return predicate
+            return predicates_override
         except Exception as ex:
             logger.warning(
-                "Falha ao consultar override de predicate no DynamoDB para a tabela %s. "
+                "Falha ao consultar override de predicate no DynamoDB para a execucao %s. "
                 "Executando fallback. detalhe=%s",
-                table,
+                self.args["JOB_NAME"],
                 ex,
             )
-            return None
+            return {}
 
     def resolver_predicate_tabela(self, table: str, partition_padrao: str) -> str:
         """
         Resolve o predicate final de leitura para uma tabela.
 
         A ordem de prioridade é:
-        1. override no DynamoDB, quando habilitado;
-        2. override via argumento ``TABLE_PREDICATES``;
+        1. override via argumento ``TABLE_PREDICATES``;
+        2. override no DynamoDB, quando habilitado;
         3. predicate padrão da chamada.
 
         Args:
@@ -208,18 +209,29 @@ class JobGlue:
         Returns:
             Predicate final a ser usado na leitura.
         """
-        predicate_override = self.buscar_predicate_override_ddb(table)
-        if predicate_override:
-            return predicate_override
-
         if self.predicates is not None and table in self.predicates:
             partition = self.predicates[table]
             logger.warning(
-                "Utilizando predicates HARDCODE para a tabela %s: %s",
+                "Utilizando predicate override de TABLE_PREDICATES para a tabela %s: %s",
                 table,
                 partition,
             )
             return partition
+
+        predicate_override_ddb = self.predicates_override_ddb.get(table)
+        if predicate_override_ddb:
+            logger.warning(
+                "Utilizando predicate override do cache do DynamoDB para a tabela %s: %s",
+                table,
+                predicate_override_ddb,
+            )
+            return predicate_override_ddb
+
+        logger.info(
+            "Nenhum override encontrado para a tabela %s. Utilizando predicate padrao: %s",
+            table,
+            partition_padrao,
+        )
 
         return partition_padrao
 

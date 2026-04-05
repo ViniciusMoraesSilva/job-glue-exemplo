@@ -51,38 +51,60 @@ def test_executar_consultas_sql_executa_e_registra_views(tmp_path: Path) -> None
     dataframe_2.createOrReplaceTempView.assert_called_once_with("query_temp_2")
 
 
-def test_retorna_predicate_quando_item_esta_habilitado() -> None:
+def test_retorna_predicates_quando_item_esta_habilitado() -> None:
     tabela = mock.Mock()
     tabela.get_item.return_value = {
-        "Item": {"enabled": True, "predicate": "data_base = '202501'"}
+        "Item": {
+            "enabled": True,
+            "predicates": {
+                "tabela_contrato": "data_base = '202501'",
+                "tabela_cliente": "sigla = 'A'",
+            },
+        }
     }
     dynamodb_resource = mock.Mock()
     dynamodb_resource.Table.return_value = tabela
 
-    predicate = obter_predicate_override_ddb(
+    predicates = obter_predicate_override_ddb(
         dynamodb_resource=dynamodb_resource,
         job_name="job",
-        table_name="tabela_contrato",
         data_ref="202501",
     )
 
-    assert predicate == "data_base = '202501'"
+    assert predicates == {
+        "tabela_contrato": "data_base = '202501'",
+        "tabela_cliente": "sigla = 'A'",
+    }
 
 
-def test_retorna_none_quando_item_esta_desabilitado() -> None:
+def test_retorna_dicionario_vazio_quando_item_esta_desabilitado() -> None:
     tabela = mock.Mock()
     tabela.get_item.return_value = {"Item": {"enabled": False}}
     dynamodb_resource = mock.Mock()
     dynamodb_resource.Table.return_value = tabela
 
-    predicate = obter_predicate_override_ddb(
+    predicates = obter_predicate_override_ddb(
         dynamodb_resource=dynamodb_resource,
         job_name="job",
-        table_name="tabela_contrato",
         data_ref="202501",
     )
 
-    assert predicate is None
+    assert predicates == {}
+
+
+def test_retorna_dicionario_vazio_quando_item_nao_existe() -> None:
+    tabela = mock.Mock()
+    tabela.get_item.return_value = {}
+    dynamodb_resource = mock.Mock()
+    dynamodb_resource.Table.return_value = tabela
+
+    predicates = obter_predicate_override_ddb(
+        dynamodb_resource=dynamodb_resource,
+        job_name="job",
+        data_ref="202501",
+    )
+
+    assert predicates == {}
 
 
 def test_obter_partition_keys_destino_valida_colunas_existentes() -> None:

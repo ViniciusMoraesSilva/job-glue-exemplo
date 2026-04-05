@@ -36,10 +36,23 @@ def test_resolver_argumento_predicates_retorna_dicionario() -> None:
     }
 
 
-def test_resolver_predicate_tabela_prioriza_override_ddb() -> None:
+def test_resolver_predicate_tabela_prioriza_table_predicates_sobre_ddb() -> None:
     job = main.JobGlue.__new__(main.JobGlue)
     job.predicates = {"tabela_contrato": "data_base = '202501'"}
-    job.buscar_predicate_override_ddb = mock.Mock(return_value="sigla = 'A'")
+    job.predicates_override_ddb = {"tabela_contrato": "sigla = 'A'"}
+
+    predicate = job.resolver_predicate_tabela(
+        "tabela_contrato",
+        "data_base = '202412'",
+    )
+
+    assert predicate == "data_base = '202501'"
+
+
+def test_resolver_predicate_tabela_usa_override_ddb_quando_nao_houver_table_predicates() -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.predicates = None
+    job.predicates_override_ddb = {"tabela_contrato": "sigla = 'A'"}
 
     predicate = job.resolver_predicate_tabela(
         "tabela_contrato",
@@ -49,17 +62,82 @@ def test_resolver_predicate_tabela_prioriza_override_ddb() -> None:
     assert predicate == "sigla = 'A'"
 
 
-def test_resolver_predicate_tabela_usa_predicate_argumento() -> None:
+def test_resolver_predicate_tabela_faz_fallback_para_predicate_padrao() -> None:
     job = main.JobGlue.__new__(main.JobGlue)
-    job.predicates = {"tabela_contrato": "data_base = '202501'"}
-    job.buscar_predicate_override_ddb = mock.Mock(return_value=None)
+    job.predicates = None
+    job.predicates_override_ddb = {}
 
     predicate = job.resolver_predicate_tabela(
         "tabela_contrato",
         "data_base = '202412'",
     )
 
-    assert predicate == "data_base = '202501'"
+    assert predicate == "data_base = '202412'"
+
+
+@mock.patch.object(main.JobGlue, "inicializar_o_contexto")
+@mock.patch.object(main.JobGlue, "carregar_predicates_override_ddb")
+@mock.patch.object(main.JobGlue, "resolver_flag_predicate_override_ddb")
+@mock.patch.object(main.JobGlue, "resolver_argumento_predicates")
+@mock.patch.object(main.JobGlue, "resolver_argumentos_job")
+def test_init_faz_preload_predicates_override_ddb_uma_vez(
+    mock_resolver_argumentos_job: mock.Mock,
+    mock_resolver_argumento_predicates: mock.Mock,
+    mock_resolver_flag_predicate_override_ddb: mock.Mock,
+    mock_carregar_predicates_override_ddb: mock.Mock,
+    mock_inicializar_o_contexto: mock.Mock,
+) -> None:
+    mock_resolver_argumentos_job.return_value = {
+        "JOB_NAME": "job_teste",
+        "DATA_REF": "202501",
+        "TIPO_PROCESSAMENTO": "producao",
+        "GLUE_SQL_LOCATION": "s3://bucket/scripts",
+        "AMBIENTE": "dev",
+        "DBLOCAL": "false",
+    }
+    mock_resolver_argumento_predicates.return_value = None
+    mock_resolver_flag_predicate_override_ddb.return_value = True
+    mock_carregar_predicates_override_ddb.return_value = {
+        "tabela_contrato": "data_base = '202501'"
+    }
+    mock_inicializar_o_contexto.return_value = (
+        mock.Mock(),
+        mock.Mock(),
+        mock.Mock(),
+        mock.Mock(),
+        mock.Mock(),
+    )
+
+    job = main.JobGlue()
+
+    mock_carregar_predicates_override_ddb.assert_called_once_with()
+    assert job.predicates_override_ddb == {
+        "tabela_contrato": "data_base = '202501'"
+    }
+
+
+@mock.patch.object(main, "obter_predicate_override_ddb")
+@mock.patch.object(main.boto3, "resource")
+def test_carregar_predicates_override_ddb_busca_item_unico_por_execucao(
+    mock_boto3_resource: mock.Mock,
+    mock_obter_predicate_override_ddb: mock.Mock,
+) -> None:
+    job = main.JobGlue.__new__(main.JobGlue)
+    job.usar_predicate_override_ddb = True
+    job.args = {"JOB_NAME": "job_teste", "DATA_REF": "202501"}
+    mock_boto3_resource.return_value = mock.Mock()
+    mock_obter_predicate_override_ddb.return_value = {
+        "tabela_contrato": "data_base = '202501'"
+    }
+
+    predicates = job.carregar_predicates_override_ddb()
+
+    assert predicates == {"tabela_contrato": "data_base = '202501'"}
+    mock_obter_predicate_override_ddb.assert_called_once_with(
+        dynamodb_resource=mock_boto3_resource.return_value,
+        job_name="job_teste",
+        data_ref="202501",
+    )
 
 
 def test_montar_fontes_retorna_lista_declarativa() -> None:
@@ -413,4 +491,3 @@ def test_carregar_dados_glue_erro_quando_tipo_origem_invalido() -> None:
             assert str(exc) == "tipo_origem invalido. Use 'catalogo' ou 'csv'."
         else:  # pragma: no cover - garantia explícita
             raise AssertionError("Era esperado ValueError para tipo_origem invalido.")
-
